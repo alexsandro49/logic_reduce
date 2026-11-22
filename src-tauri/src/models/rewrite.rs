@@ -1,4 +1,5 @@
 use crate::models::{expression, law, operation};
+use std::ops::ControlFlow;
 
 pub struct Rewrite {
     pub e: expression::Expr,
@@ -14,6 +15,53 @@ impl Rewrite {
     /// Searches for a selected law without forcing the automatic engine's priority.
     pub fn rewrite_using(e: &expression::Expr, selected: law::Law) -> Option<Rewrite> {
         Self::rewrite_filtered(e, Some(selected), None)
+    }
+
+    /// Collects distinct successors in the same order as `rewrite_once`.
+    pub fn alternatives(e: &expression::Expr, limit: usize) -> Vec<Rewrite> {
+        let mut candidates = Vec::new();
+        if limit == 0 {
+            return candidates;
+        }
+
+        match e {
+            expression::Expr::Not(inner) => {
+                candidates.extend(Self::alternatives(inner, limit).into_iter().map(|r| Self {
+                    e: expression::not(r.e),
+                    ..r
+                }));
+            }
+            expression::Expr::Bin(left, op, right) => {
+                candidates.extend(Self::alternatives(left, limit).into_iter().map(|r| Self {
+                    e: expression::bin(r.e, *op, (**right).clone()),
+                    ..r
+                }));
+                // Changes in different children produce distinct trees.
+                candidates.extend(
+                    Self::alternatives(right, limit - candidates.len())
+                        .into_iter()
+                        .map(|r| Self {
+                            e: expression::bin((**left).clone(), *op, r.e),
+                            ..r
+                        }),
+                );
+            }
+            _ => {}
+        }
+
+        if candidates.len() < limit {
+            let _ = Self::visit_root(e, None, |candidate| {
+                if !candidates.iter().any(|r| r.e == candidate.e) {
+                    candidates.push(candidate);
+                }
+                if candidates.len() == limit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+        }
+        candidates
     }
 
     /// Checks the actual transition, accepting a law in either direction and at any subtree.
@@ -47,25 +95,57 @@ impl Rewrite {
         selected: Option<law::Law>,
         expected: Option<&expression::Expr>,
     ) -> Option<Rewrite> {
+        if expected.is_none() {
+            match e {
+                expression::Expr::Not(inner) => {
+                    if let Some(r) = Self::rewrite_filtered(inner, selected, None) {
+                        return Some(Self {
+                            e: expression::not(r.e),
+                            ..r
+                        });
+                    }
+                }
+                expression::Expr::Bin(left, op, right) => {
+                    if let Some(r) = Self::rewrite_filtered(left, selected, None) {
+                        return Some(Self {
+                            e: expression::bin(r.e, *op, (**right).clone()),
+                            ..r
+                        });
+                    }
+                    if let Some(r) = Self::rewrite_filtered(right, selected, None) {
+                        return Some(Self {
+                            e: expression::bin((**left).clone(), *op, r.e),
+                            ..r
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        Self::visit_root(e, selected, |candidate| {
+            if expected.is_none_or(|target| &candidate.e == target) {
+                ControlFlow::Break(candidate)
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .break_value()
+    }
+
+    fn visit_root<B>(
+        e: &expression::Expr,
+        selected: Option<law::Law>,
+        mut visit: impl FnMut(Rewrite) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         macro_rules! propose {
             ($candidate:expr) => {{
-                let candidate = $candidate;
-                if expected.is_none_or(|target| &candidate.e == target) {
-                    return Some(candidate);
-                }
+                visit($candidate)?;
             }};
         }
         let allows = |candidate| selected.is_none_or(|law| law == candidate);
         match e {
             expression::Expr::Not(a) => {
-                if expected.is_none()
-                    && let Some(r) = Self::rewrite_filtered(a, selected, None)
-                {
-                    propose!(Rewrite {
-                        e: expression::not(r.e),
-                        ..r
-                    });
-                }
                 if let Some(v) = expression::constant(a)
                     && allows(law::Law::Complement)
                 {
@@ -108,22 +188,6 @@ impl Rewrite {
                 }
             }
             expression::Expr::Bin(a, op, b) => {
-                if expected.is_none()
-                    && let Some(r) = Self::rewrite_filtered(a, selected, None)
-                {
-                    propose!(Rewrite {
-                        e: expression::bin(r.e, *op, (**b).clone()),
-                        ..r
-                    });
-                }
-                if expected.is_none()
-                    && let Some(r) = Self::rewrite_filtered(b, selected, None)
-                {
-                    propose!(Rewrite {
-                        e: expression::bin((**a).clone(), *op, r.e),
-                        ..r
-                    });
-                }
                 let av = expression::constant(a);
                 let bv = expression::constant(b);
                 if *op == operation::Op::And || *op == operation::Op::Or {
@@ -361,7 +425,7 @@ impl Rewrite {
             }
             _ => {}
         }
-        None
+        ControlFlow::Continue(())
     }
 }
 
@@ -370,6 +434,28 @@ mod tests {
     use super::*;
     use crate::models::parser::Parser;
     use std::collections::HashMap;
+
+    #[test]
+    fn limits_distinct_successors_while_preserving_priority() {
+        let expression =
+            Parser::parse("(A + A) ^ (B + B) ^ (C + C) ^ (D + D) ^ (E + E) ^ (F + F)").unwrap();
+        let limited = Rewrite::alternatives(&expression, 5);
+        let all = Rewrite::alternatives(&expression, 6);
+        let first = Rewrite::rewrite_once(&expression).unwrap();
+        assert_eq!(limited.len(), 5);
+        assert_eq!(all.len(), 6);
+        assert_eq!(limited[0].e, first.e);
+        assert_eq!(limited[0].law, first.law);
+        assert!(
+            limited
+                .iter()
+                .map(|r| &r.e)
+                .eq(all.iter().take(5).map(|r| &r.e))
+        );
+
+        let duplicate = Parser::parse("A + A + A").unwrap();
+        assert_eq!(Rewrite::alternatives(&duplicate, 5).len(), 1);
+    }
 
     #[test]
     fn validates_the_changed_subtree_and_each_possible_root_match() {

@@ -323,10 +323,13 @@ watch([() => simplificationStore.expression, () => configStore.activeTab,
           <CardContent class="flex flex-col flex-1 min-h-0">
             <SolutionComponent v-if="configStore.activeTab === ActiveTab.Solution" />
 
-            <div v-else-if="configStore.activeTab === ActiveTab.Practice">
+            <div
+              v-else-if="configStore.activeTab === ActiveTab.Practice"
+              class="flex min-h-0 min-w-0 flex-1 flex-col"
+            >
               <p
                 v-if="verificationFeedback"
-                class="mb-2 text-lg" role="status"
+                class="mb-2 shrink-0 text-lg" role="status"
               >
                 {{ verificationFeedback }}
               </p>

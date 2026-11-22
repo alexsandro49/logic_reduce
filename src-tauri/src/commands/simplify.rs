@@ -12,13 +12,17 @@ pub struct Step {
 }
 
 #[tauri::command]
-pub fn manual_completion(source: &str) -> Result<manual_hint::ManualCompletion, String> {
-    manual_hint::completion(source)
+pub async fn manual_completion(source: String) -> Result<manual_hint::ManualCompletion, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_hint::completion(&source))
+        .await
+        .map_err(|error| format!("Não foi possível verificar a conclusão: {error}"))?
 }
 
 #[tauri::command]
-pub fn manual_step_hint(previous: &str, selected_law: &str) -> Result<String, String> {
-    manual_hint::for_step(previous, selected_law)
+pub async fn manual_step_hint(previous: String, selected_law: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || manual_hint::for_step(&previous, &selected_law))
+        .await
+        .map_err(|error| format!("Não foi possível sugerir o próximo passo: {error}"))?
 }
 
 #[tauri::command]

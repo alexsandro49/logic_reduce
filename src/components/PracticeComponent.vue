@@ -1,8 +1,4 @@
 <script setup lang="ts">
- 
- 
-/* eslint-disable vue/valid-v-for */
-
 import { PhTrash } from '@phosphor-icons/vue';
 import Button from './ui/Button.vue';
 import Input from './ui/Input.vue';
@@ -14,7 +10,6 @@ import SelectValue from './ui/SelectValue.vue';
 import Timeline from './ui/Timeline.vue';
 import TimelineConnector from './ui/TimelineConnector.vue';
 import TimelineContent from './ui/TimelineContent.vue';
-import TimelineDescription from './ui/TimelineDescription.vue';
 import TimelineDot from './ui/TimelineDot.vue';
 import TimelineItem from './ui/TimelineItem.vue';
 import ScrollArea from './ui/ScrollArea.vue';
@@ -47,32 +42,46 @@ function selectColorBackgroundHelper(index: number) {
 </script>
 
 <template>
-  <ScrollArea class="flex-1 min-h-0 pe-4">
-    <Timeline>
+  <ScrollArea class="min-h-0 min-w-0 flex-1">
+    <Timeline class="@container py-1 ps-1 pe-4">
       <TimelineItem
-        status="completed" v-for="(step, index) in simplificationStore.steps"
+        v-for="(step, index) in simplificationStore.steps"
         :key="index"
+        status="completed"
+        class="pb-8"
       >
         <TimelineDot
-          status="current" class="text-white font-bold"
+          status="current" class="mt-1.5 shrink-0 font-bold text-white"
           :class="selectColorBackgroundHelper(index)"
         >
           {{ index + 1 }}
         </TimelineDot>
-        <TimelineConnector status="completed" />
-        <TimelineContent>
-          <TimelineDescription class="text-lg flex gap-3">
+        <TimelineConnector
+          v-if="index < simplificationStore.steps.length - 1"
+          status="completed"
+          class="absolute start-[14.5px] top-[22px] ml-0 h-full"
+        />
+        <TimelineContent class="min-w-0 pb-0">
+          <div
+            class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3
+              text-muted-foreground @[28rem]:grid-cols-[minmax(0,1fr)_11rem_auto]"
+          >
             <Input
-              placeholder="Expressão após esse passo" class="min-w-0 flex-1 font-bold"
               v-model="step.value"
+              placeholder="Expressão após esse passo"
+              class="col-span-full min-w-0 font-bold @[28rem]:col-span-1"
             />
 
             <Select v-model="step.law">
-              <SelectTrigger class="w-44 shrink-0">
+              <SelectTrigger class="min-w-0">
                 <SelectValue placeholder="Identidades" class="min-w-0 truncate" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="law in lawsSelect" :value="law.value">
+                <SelectItem
+                  v-for="law in lawsSelect"
+                  :key="law.value"
+                  :value="law.value"
+                >
                   {{ law.text }}
                 </SelectItem>
               </SelectContent>
@@ -84,12 +93,12 @@ function selectColorBackgroundHelper(index: number) {
             >
               <PhTrash :size="32" />
             </Button>
-          </TimelineDescription>
+          </div>
         </TimelineContent>
       </TimelineItem>
 
-      <TimelineItem status="completed">
-        <TimelineContent>
+      <TimelineItem status="completed" class="ps-12">
+        <TimelineContent class="min-w-0 pb-1">
           <Button
             class="bg-secondary text-black" @click="addStep"
             animation="pop"

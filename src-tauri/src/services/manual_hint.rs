@@ -1,7 +1,13 @@
-use crate::models::{law::Law, parser::Parser, rewrite::Rewrite};
-use crate::services::boolean_algebra;
+use crate::models::{expression::Expr, law::Law, parser::Parser, rewrite::Rewrite};
 use crate::services::equivalence::{self, EquivalenceResult};
 use serde::Serialize;
+use std::{
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+};
+
+const ALTERNATIVES_PER_STATE: usize = 5;
+const MAX_ROUTE_STATES: usize = 4096;
 
 #[derive(Debug, Serialize)]
 pub struct ManualStepValidation {
@@ -25,7 +31,7 @@ pub fn verify_step(
     let law_valid = selected.is_some_and(|law| Rewrite::explains_step(&before, &after, law));
 
     let hint = if !equivalence.equivalent {
-        for_step(previous, selected_law)?
+        hint_for_expression(&before, selected)
     } else if law_valid {
         String::new()
     } else if let Some(correct) = Law::ALL
@@ -57,13 +63,9 @@ pub struct ManualCompletion {
 pub fn completion(source: &str) -> Result<ManualCompletion, String> {
     let expression =
         Parser::parse(source).map_err(|error| format!("Expressão final inválida: {error}"))?;
-    let (_, steps) = boolean_algebra::simplify(expression);
-    // Operand order and grouping alone do not make a valid result unfinished.
-    // Inspect the whole simplification, since reordering may expose a reduction.
-    let next_law = steps
-        .iter()
-        .find(|(_, _, law, _)| !matches!(law, Law::Commutativity | Law::Associativity))
-        .map(|(_, _, law, _)| law.label());
+    let next_law = search_routes(&expression, MAX_ROUTE_STATES)
+        .simplifying_law
+        .map(Law::label);
 
     Ok(ManualCompletion {
         complete: next_law.is_none(),
@@ -75,26 +77,157 @@ pub fn completion(source: &str) -> Result<ManualCompletion, String> {
 pub fn for_step(previous: &str, selected_law: &str) -> Result<String, String> {
     let expression = Parser::parse(previous)
         .map_err(|error| format!("Expressão do passo anterior inválida: {error}"))?;
+    Ok(hint_for_expression(&expression, Law::from_id(selected_law)))
+}
 
-    if let Some(selected) = Law::from_id(selected_law)
-        && Rewrite::rewrite_using(&expression, selected).is_some()
+fn hint_for_expression(expression: &Expr, selected: Option<Law>) -> String {
+    if let Some(selected) = selected
+        && Rewrite::rewrite_using(expression, selected).is_some()
     {
-        return Ok(format!(
+        return format!(
             "A lei {} está correta, mas a expressão está incorreta. Revise a aplicação da lei.",
             selected.label()
-        ));
+        );
     }
 
-    Ok(match Rewrite::rewrite_once(&expression) {
-        Some(rewrite) => format!("Use a lei {}.", rewrite.law.label()),
+    let routes = search_routes(expression, MAX_ROUTE_STATES);
+    match routes.simplifying_law.or(routes.first_available_law) {
+        Some(law) => format!("Use a lei {}.", law.label()),
         None => "O motor não encontrou uma lei aplicável ao passo anterior. Revise a expressão informada."
             .into(),
-    })
+    }
+}
+
+#[derive(Default)]
+struct RouteSearch {
+    first_available_law: Option<Law>,
+    simplifying_law: Option<Law>,
+}
+
+struct RouteState {
+    expression: Rc<Expr>,
+    first_law: Option<Law>,
+    used_simplifying_law: bool,
+}
+
+fn search_routes(expression: &Expr, max_states: usize) -> RouteSearch {
+    let initial = Rc::new(expression.clone());
+    let mut visited = HashSet::from([Rc::clone(&initial)]);
+    let mut pending = VecDeque::from([RouteState {
+        expression: initial,
+        first_law: None,
+        used_simplifying_law: false,
+    }]);
+    let mut routes = RouteSearch::default();
+    let mut best_terminal_size = usize::MAX;
+    let mut best_terminal_law = None;
+    let mut truncated = false;
+
+    while let Some(state) = pending.pop_front() {
+        let alternatives = Rewrite::alternatives(&state.expression, ALTERNATIVES_PER_STATE);
+        if alternatives.is_empty() && state.used_simplifying_law {
+            let size = expression_size(&state.expression);
+            // In breadth-first order the first terminal of this size takes the fewest steps.
+            if size < best_terminal_size {
+                best_terminal_size = size;
+                best_terminal_law = state.first_law;
+            }
+            if size == 1 {
+                break;
+            }
+        }
+
+        for rewrite in alternatives {
+            let first_law = state.first_law.unwrap_or(rewrite.law);
+            routes.first_available_law.get_or_insert(first_law);
+            let simplifies = !is_reordering(rewrite.law);
+            if simplifies {
+                routes.simplifying_law.get_or_insert(first_law);
+            }
+
+            if visited.len() >= max_states {
+                truncated |= !visited.contains(&rewrite.e);
+                continue;
+            }
+            let next = Rc::new(rewrite.e);
+            if visited.insert(Rc::clone(&next)) {
+                pending.push_back(RouteState {
+                    expression: next,
+                    first_law: Some(first_law),
+                    used_simplifying_law: state.used_simplifying_law || simplifies,
+                });
+            }
+        }
+    }
+
+    routes.simplifying_law = best_terminal_law.or(routes.simplifying_law);
+    if truncated && routes.simplifying_law.is_none() {
+        routes.simplifying_law = simplifying_route_after_reordering(expression);
+    }
+    routes
+}
+
+fn is_reordering(law: Law) -> bool {
+    matches!(law, Law::Commutativity | Law::Associativity)
+}
+
+// Preserve the original completion check if the search budget stopped a route early.
+fn simplifying_route_after_reordering(expression: &Expr) -> Option<Law> {
+    let mut rewrite = Rewrite::rewrite_once(expression)?;
+    let first_law = rewrite.law;
+    while is_reordering(rewrite.law) {
+        rewrite = Rewrite::rewrite_once(&rewrite.e)?;
+    }
+    Some(first_law)
+}
+
+fn expression_size(expression: &Expr) -> usize {
+    match expression {
+        Expr::Var(_) | Expr::Const(_) => 1,
+        Expr::Not(inner) => 1 + expression_size(inner),
+        Expr::Bin(left, _, right) => 1 + expression_size(left) + expression_size(right),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_hint_prefers_a_shorter_route_while_the_automatic_route_stays_the_same() {
+        let source = "~((~A + B) & (~B + C))";
+        let original = Parser::parse(source).unwrap();
+        let (_, steps) = crate::services::boolean_algebra::simplify(original);
+        assert_eq!(steps.len(), 9);
+        assert_eq!(steps[0].2, Law::Commutativity);
+
+        let attempt = verify_step(source, source, "0", "identity").unwrap();
+        assert!(!attempt.equivalence.equivalent);
+        assert_eq!(attempt.hint, "Use a lei De Morgan.");
+        let status = completion(source).unwrap();
+        assert!(!status.complete);
+        assert_eq!(status.next_law, Some("De Morgan"));
+    }
+
+    #[test]
+    fn validates_correct_steps_outside_the_five_suggested_alternatives() {
+        let source = "(A + A) ^ (B + B) ^ (C + C) ^ (D + D) ^ (E + E) ^ (F + F)";
+        let next = "(A + A) ^ (B + B) ^ (C + C) ^ (D + D) ^ (E + E) ^ F";
+        let parsed = Parser::parse(next).unwrap();
+        let alternatives = Rewrite::alternatives(&Parser::parse(source).unwrap(), 5);
+        assert!(!alternatives.iter().any(|r| r.e == parsed));
+        let result = verify_step(source, source, next, "idempotent").unwrap();
+        assert!(result.equivalence.equivalent);
+        assert!(result.law_valid);
+    }
+
+    #[test]
+    fn keeps_checking_the_first_route_when_the_state_budget_is_exhausted() {
+        let expression =
+            Parser::parse("((B + A) ^ (D + C) ^ (F + E) ^ (H + G) ^ (J + I)) & 0").unwrap();
+        let routes = search_routes(&expression, 1);
+        assert_eq!(routes.simplifying_law, Some(Law::Commutativity));
+    }
 
     #[test]
     fn detects_the_wrong_law_on_row_five_of_the_screenshot() {
