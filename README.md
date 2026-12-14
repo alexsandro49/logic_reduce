@@ -55,6 +55,11 @@ src-tauri/          # Projeto Rust
 ├── build.rs        # Script de compilação executado antes da construção do projeto
 ```
 
+## 📋 Requisitos
+- [Node.js](https://nodejs.org/)
+- [Pnpm](https://pnpm.io/)
+- [Rust](https://rust-lang.org/)
+
 ## Como executar o projeto:
    1. Clone o repositório na sua máquina:
    ```
